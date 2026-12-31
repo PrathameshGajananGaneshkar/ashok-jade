@@ -1,17 +1,42 @@
-import {useCallback, useEffect, useState} from 'react';
+import {useEffect, useState} from 'react';
 import {
   ArrowLeft,
   Check,
-  Eye,
-  EyeOff,
   LogOut,
   MessageCircle,
   Phone,
-  RefreshCw,
   Save,
   Shield,
 } from 'lucide-react';
 import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
+import {
+  Timestamp,
+  collection,
+  doc,
+  getDoc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+} from 'firebase/firestore';
+import {
+  ADMIN_EMAIL,
+  auth,
+  db,
+  googleProvider,
+  handleFirestoreError,
+  OperationType,
+} from '../firebase';
+import {
+  DEFAULT_RATES,
   METALS,
   buildWhatsAppUrl,
   formatDateTime,
@@ -20,7 +45,6 @@ import {
   getMetalMeta,
   type BookingRecord,
   type BookingStatus,
-  type RatesSnapshot,
 } from '../types';
 import {ShopLogo} from './ShopLogo';
 
@@ -29,36 +53,27 @@ interface AdminPanelProps {
   onRatesUpdated: () => void;
 }
 
-interface AuthStatus {
-  configured: boolean;
-  envManaged: boolean;
-  ownerEmail: string | null;
+function toIsoString(val: unknown): string {
+  if (val instanceof Timestamp) return val.toDate().toISOString();
+  if (typeof val === 'string') return val;
+  return new Date().toISOString();
 }
 
 export function AdminPanel({onBack, onRatesUpdated}: AdminPanelProps) {
-  const [token, setToken] = useState<string | null>(null);
-  const [ownerEmail, setOwnerEmail] = useState<string>('');
-  const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
-  const [checkingAuth, setCheckingAuth] = useState(true);
-
-  // Login / Setup fields
-  const [emailInput, setEmailInput] = useState('');
-  const [passwordInput, setPasswordInput] = useState('');
-  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
 
   // Dashboard state
   const [activeTab, setActiveTab] = useState<'rates' | 'bookings'>('rates');
   const [ratesDraft, setRatesDraft] = useState({
-    gold24kBase: '',
-    gold24kPurchase: '',
-    gold22kBase: '',
-    gold22kPurchase: '',
-    silverBase: '',
-    silverPurchase: '',
+    gold24kBase: String(DEFAULT_RATES.gold24k.base),
+    gold24kPurchase: String(DEFAULT_RATES.gold24k.purchase),
+    gold22kBase: String(DEFAULT_RATES.gold22k.base),
+    gold22kPurchase: String(DEFAULT_RATES.gold22k.purchase),
+    silverBase: String(DEFAULT_RATES.silver.base),
+    silverPurchase: String(DEFAULT_RATES.silver.purchase),
   });
   const [ratesUpdatedAt, setRatesUpdatedAt] = useState<string | null>(null);
   const [savingRates, setSavingRates] = useState(false);
@@ -70,165 +85,164 @@ export function AdminPanel({onBack, onRatesUpdated}: AdminPanelProps) {
   const [loadingBookings, setLoadingBookings] = useState(false);
   const [updatingBookingId, setUpdatingBookingId] = useState<string | null>(null);
 
+  const isAdmin = Boolean(
+    user && user.emailVerified && user.email?.toLowerCase() === ADMIN_EMAIL,
+  );
+
   useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+      setUser(currentUser);
+      setAuthReady(true);
+    });
+    return unsubscribe;
+  }, []);
+
+  // Load current rates once signed in as admin
+  useEffect(() => {
+    if (!authReady || !isAdmin) return;
     let active = true;
+    const path = 'rates/live';
     (async () => {
       try {
-        const res = await fetch('/api/admin/auth/status', {cache: 'no-store'});
-        if (!res.ok) throw new Error('status failed');
-        const data = (await res.json()) as AuthStatus;
-        if (active) setAuthStatus(data);
-      } catch {
-        if (active) setAuthError('Could not connect to server.');
-      } finally {
-        if (active) setCheckingAuth(false);
+        const snap = await getDoc(doc(db, 'rates', 'live'));
+        if (!active) return;
+        if (snap.exists()) {
+          const d = snap.data() as Record<string, unknown>;
+          const g24 = (d.gold24k ?? DEFAULT_RATES.gold24k) as {base: number; purchase: number};
+          const g22 = (d.gold22k ?? DEFAULT_RATES.gold22k) as {base: number; purchase: number};
+          const sil = (d.silver ?? DEFAULT_RATES.silver) as {base: number; purchase: number};
+          setRatesDraft({
+            gold24kBase: String(g24.base),
+            gold24kPurchase: String(g24.purchase),
+            gold22kBase: String(g22.base),
+            gold22kPurchase: String(g22.purchase),
+            silverBase: String(sil.base),
+            silverPurchase: String(sil.purchase),
+          });
+          setRatesUpdatedAt(toIsoString(d.updatedAt));
+        }
+      } catch (err) {
+        try {
+          handleFirestoreError(err, OperationType.GET, path);
+        } catch {
+          if (active) setPanelError('Could not load current live rates.');
+        }
       }
     })();
     return () => {
       active = false;
     };
-  }, []);
+  }, [authReady, isAdmin]);
 
-  const fetchRatesIntoForm = useCallback(async () => {
-    try {
-      const res = await fetch('/api/rates', {cache: 'no-store'});
-      if (!res.ok) return;
-      const data = (await res.json()) as RatesSnapshot;
-      setRatesDraft({
-        gold24kBase: String(data.gold24k.base),
-        gold24kPurchase: String(data.gold24k.purchase),
-        gold22kBase: String(data.gold22k.base),
-        gold22kPurchase: String(data.gold22k.purchase),
-        silverBase: String(data.silver.base),
-        silverPurchase: String(data.silver.purchase),
-      });
-      setRatesUpdatedAt(data.updatedAt);
-    } catch {
-      setPanelError('Unable to load current rates.');
-    }
-  }, []);
-
-  const fetchBookings = useCallback(async (activeToken: string) => {
-    setLoadingBookings(true);
-    setPanelError(null);
-    try {
-      const res = await fetch('/api/admin/bookings', {
-        headers: {Authorization: `Bearer ${activeToken}`},
-        cache: 'no-store',
-      });
-      if (res.status === 401) {
-        setToken(null);
-        setAuthError('Session expired. Please sign in again.');
-        return;
-      }
-      if (!res.ok) throw new Error('bookings failed');
-      const data = (await res.json()) as BookingRecord[];
-      setBookings(data);
-    } catch {
-      setPanelError('Could not load bookings.');
-    } finally {
-      setLoadingBookings(false);
-    }
-  }, []);
-
+  // Live bookings listener strictly gated on authReady && isAdmin
   useEffect(() => {
-    if (token) {
-      void fetchRatesIntoForm();
-      void fetchBookings(token);
+    if (!authReady || !isAdmin) {
+      setBookings([]);
+      return;
     }
-  }, [token, fetchRatesIntoForm, fetchBookings]);
+    setLoadingBookings(true);
+    const path = 'bookings';
+    const q = query(
+      collection(db, path),
+      orderBy('createdAt', 'desc'),
+      limit(100),
+    );
+    const unsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        const rows: BookingRecord[] = snapshot.docs.map((docSnap) => {
+          const d = docSnap.data() as Record<string, unknown>;
+          return {
+            id: docSnap.id,
+            bookingCode: String(d.bookingCode ?? ''),
+            metal: (d.metal ?? 'gold22k') as BookingRecord['metal'],
+            purity: String(d.purity ?? ''),
+            unitGrams: Number(d.unitGrams ?? 10),
+            weightGrams: Number(d.weightGrams ?? 0),
+            baseRateAtBooking: Number(d.baseRateAtBooking ?? 0),
+            perGramRate: Number(d.perGramRate ?? 0),
+            estimatedTotal: Number(d.estimatedTotal ?? 0),
+            customerName: String(d.customerName ?? ''),
+            customerMobile: String(d.customerMobile ?? ''),
+            customerAddress: String(d.customerAddress ?? ''),
+            phoneVerified: Boolean(d.phoneVerified),
+            status: (d.status ?? 'Pending') as BookingStatus,
+            notes: typeof d.notes === 'string' ? d.notes : undefined,
+            createdAt: toIsoString(d.createdAt),
+            updatedAt: toIsoString(d.updatedAt),
+          };
+        });
+        setBookings(rows);
+        setLoadingBookings(false);
+      },
+      (err) => {
+        setLoadingBookings(false);
+        try {
+          handleFirestoreError(err, OperationType.LIST, path);
+        } catch {
+          setPanelError('Permission denied or unable to load bookings.');
+        }
+      },
+    );
+    return unsubscribe;
+  }, [authReady, isAdmin]);
 
-  const handleSetup = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleGoogleSignIn = async () => {
     setAuthError(null);
-    if (passwordInput.length < 8) {
-      setAuthError('Choose a password with at least 8 characters.');
-      return;
-    }
-    if (passwordInput !== confirmPasswordInput) {
-      setAuthError('Passwords do not match.');
-      return;
-    }
     setAuthBusy(true);
     try {
-      const res = await fetch('/api/admin/auth/setup', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({email: emailInput.trim(), password: passwordInput}),
-      });
-      const data = (await res.json()) as {
-        token?: string;
-        ownerEmail?: string;
-        error?: string;
-      };
-      if (!res.ok || !data.token) {
-        setAuthError(data.error || 'Setup failed.');
-        return;
+      const cred = await signInWithPopup(auth, googleProvider);
+      if (cred.user.email?.toLowerCase() !== ADMIN_EMAIL) {
+        setAuthError(
+          `Access denied for ${cred.user.email}. Please sign in with the shop owner Google account (${ADMIN_EMAIL}).`,
+        );
       }
-      setAuthStatus({configured: true, envManaged: false, ownerEmail: data.ownerEmail || null});
-      setOwnerEmail(data.ownerEmail || emailInput.trim());
-      setToken(data.token);
-      setPasswordInput('');
-      setConfirmPasswordInput('');
-    } catch {
-      setAuthError('Network error during setup.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Sign-in cancelled.';
+      if (!msg.includes('popup-closed-by-user')) {
+        setAuthError(msg);
+      }
     } finally {
       setAuthBusy(false);
     }
   };
 
-  const handleLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSignOut = async () => {
+    setSaveMessage(null);
+    setPanelError(null);
     setAuthError(null);
-    setAuthBusy(true);
-    try {
-      const res = await fetch('/api/admin/auth/login', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({email: emailInput.trim(), password: passwordInput}),
-      });
-      const data = (await res.json()) as {
-        token?: string;
-        ownerEmail?: string;
-        error?: string;
-      };
-      if (!res.ok || !data.token) {
-        setAuthError(data.error || 'Invalid credentials.');
-        return;
-      }
-      setOwnerEmail(data.ownerEmail || emailInput.trim() || 'Owner');
-      setToken(data.token);
-      setPasswordInput('');
-    } catch {
-      setAuthError('Network error while signing in.');
-    } finally {
-      setAuthBusy(false);
-    }
+    await signOut(auth);
   };
 
   const handleSaveRates = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!token) return;
+    if (!isAdmin || !user) return;
     setPanelError(null);
     setSaveMessage(null);
 
     const payload = {
       gold24k: {
-        base: Number(ratesDraft.gold24kBase),
-        purchase: Number(ratesDraft.gold24kPurchase),
+        base: Math.round(Number(ratesDraft.gold24kBase)),
+        purchase: Math.round(Number(ratesDraft.gold24kPurchase)),
       },
       gold22k: {
-        base: Number(ratesDraft.gold22kBase),
-        purchase: Number(ratesDraft.gold22kPurchase),
+        base: Math.round(Number(ratesDraft.gold22kBase)),
+        purchase: Math.round(Number(ratesDraft.gold22kPurchase)),
       },
       silver: {
-        base: Number(ratesDraft.silverBase),
-        purchase: Number(ratesDraft.silverPurchase),
+        base: Math.round(Number(ratesDraft.silverBase)),
+        purchase: Math.round(Number(ratesDraft.silverPurchase)),
       },
     };
 
     const allValid = Object.values(payload).every(
-      (r) => Number.isFinite(r.base) && r.base > 0 && Number.isFinite(r.purchase) && r.purchase > 0,
+      (r) =>
+        Number.isFinite(r.base) &&
+        r.base > 0 &&
+        r.base <= 10_000_000 &&
+        Number.isFinite(r.purchase) &&
+        r.purchase > 0 &&
+        r.purchase <= 10_000_000,
     );
     if (!allValid) {
       setPanelError('Enter valid positive INR values for all Base and Purchase rates.');
@@ -236,61 +250,43 @@ export function AdminPanel({onBack, onRatesUpdated}: AdminPanelProps) {
     }
 
     setSavingRates(true);
+    const path = 'rates/live';
     try {
-      const res = await fetch('/api/admin/rates', {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify(payload),
+      await setDoc(doc(db, 'rates', 'live'), {
+        ...payload,
+        updatedAt: serverTimestamp(),
+        updatedBy: user.email || 'Owner',
       });
-      if (res.status === 401) {
-        setToken(null);
-        setAuthError('Session expired. Please sign in again.');
-        return;
-      }
-      const data = (await res.json()) as RatesSnapshot & {error?: string};
-      if (!res.ok) {
-        setPanelError(data.error || 'Failed to update rates.');
-        return;
-      }
-      setRatesUpdatedAt(data.updatedAt);
-      setSaveMessage('Live rates updated and pushed to all open customers.');
+      setRatesUpdatedAt(new Date().toISOString());
+      setSaveMessage('Live rates published! Every open phone updated automatically.');
       onRatesUpdated();
-    } catch {
-      setPanelError('Network error while saving rates.');
+    } catch (err) {
+      try {
+        handleFirestoreError(err, OperationType.WRITE, path);
+      } catch {
+        setPanelError('Failed to save rates. Please verify you are signed in as the shop owner.');
+      }
     } finally {
       setSavingRates(false);
     }
   };
 
   const handleBookingStatus = async (id: string, status: BookingStatus) => {
-    if (!token) return;
+    if (!isAdmin) return;
     setUpdatingBookingId(id);
     setPanelError(null);
+    const path = `bookings/${id}`;
     try {
-      const res = await fetch(`/api/admin/bookings/${encodeURIComponent(id)}`, {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({status}),
+      await updateDoc(doc(db, 'bookings', id), {
+        status,
+        updatedAt: serverTimestamp(),
       });
-      if (res.status === 401) {
-        setToken(null);
-        setAuthError('Session expired. Please sign in again.');
-        return;
+    } catch (err) {
+      try {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      } catch {
+        setPanelError('Could not update booking status.');
       }
-      const updated = (await res.json()) as BookingRecord & {error?: string};
-      if (!res.ok) {
-        setPanelError(updated.error || 'Could not update booking status.');
-        return;
-      }
-      setBookings((prev) => prev.map((b) => (b.id === id ? updated : b)));
-    } catch {
-      setPanelError('Network error while updating booking status.');
     } finally {
       setUpdatingBookingId(null);
     }
@@ -330,14 +326,10 @@ export function AdminPanel({onBack, onRatesUpdated}: AdminPanelProps) {
               <ArrowLeft className="h-3.5 w-3.5" />
               <span>Storefront</span>
             </button>
-            {token && (
+            {user && (
               <button
                 type="button"
-                onClick={() => {
-                  setToken(null);
-                  setBookings([]);
-                  setSaveMessage(null);
-                }}
+                onClick={() => void handleSignOut()}
                 className="flex min-h-[42px] items-center gap-1.5 rounded-xl border border-[#E6CB78]/35 px-3 text-xs font-semibold text-[#E6CB78] hover:bg-[#3B1460] transition whitespace-nowrap"
               >
                 <LogOut className="h-3.5 w-3.5" />
@@ -349,133 +341,48 @@ export function AdminPanel({onBack, onRatesUpdated}: AdminPanelProps) {
       </header>
 
       <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6 lg:px-8">
-        {checkingAuth ? (
+        {!authReady ? (
           <div className="py-16 text-center text-sm text-[#6B587E]">Checking owner access...</div>
-        ) : !token ? (
-          /* SETUP / LOGIN CARD */
-          <div className="mx-auto max-w-md rounded-3xl border border-[#E5D9BE] bg-[#FCF9F2] p-6 shadow-sm sm:p-8">
+        ) : !isAdmin ? (
+          <div className="mx-auto max-w-md rounded-3xl border border-[#E5D9BE] bg-[#FCF9F2] p-6 shadow-sm sm:p-8 space-y-5">
             <div className="flex items-center gap-3">
-              <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#2A0C46] text-[#E6CB78]">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#2A0C46] text-[#E6CB78]">
                 <Shield className="h-5 w-5" />
               </div>
               <div>
                 <h2 className="font-display text-2xl font-bold text-[#2A0C46]">
-                  {authStatus?.configured ? 'Owner Sign In' : 'First-Run Owner Setup'}
+                  Owner Sign In
                 </h2>
                 <p className="text-xs text-[#6B587E]">
-                  {authStatus?.configured
-                    ? 'Enter your owner credentials to manage rates and bookings.'
-                    : 'Create your shop owner login to protect rates and customer bookings.'}
+                  Sign in with your Google account ({ADMIN_EMAIL}) to manage live rates and bookings.
                 </p>
               </div>
             </div>
 
             {authError && (
-              <div className="mt-4 rounded-xl border border-[#B91C1C]/30 bg-[#FEF2F2] px-4 py-3 text-sm font-medium text-[#991B1B]">
+              <div className="rounded-xl border border-[#B91C1C]/30 bg-[#FEF2F2] px-4 py-3 text-sm font-medium text-[#991B1B]">
                 {authError}
               </div>
             )}
 
-            <form
-              onSubmit={authStatus?.configured ? handleLogin : handleSetup}
-              className="mt-6 space-y-4"
-            >
-              {!authStatus?.envManaged && (
-                <div>
-                  <label
-                    htmlFor="admin-email"
-                    className="mb-1.5 block text-xs font-semibold text-[#4F207A]"
-                  >
-                    Owner Email
-                  </label>
-                  <input
-                    id="admin-email"
-                    type="email"
-                    required={!authStatus?.envManaged}
-                    value={emailInput}
-                    onChange={(e) => setEmailInput(e.target.value)}
-                    placeholder="owner@rajureshwar.com"
-                    className="min-h-[48px] w-full rounded-xl border border-[#D8CBB0] bg-white px-4 text-base text-[#221431] focus:border-[#2A0C46] focus:outline-none focus:ring-2 focus:ring-[#D8B44A]/40"
-                  />
-                </div>
-              )}
-
-              <div>
-                <label
-                  htmlFor="admin-password"
-                  className="mb-1.5 block text-xs font-semibold text-[#4F207A]"
-                >
-                  {authStatus?.configured ? 'Password' : 'Create Password (min. 8 characters)'}
-                </label>
-                <div className="relative">
-                  <input
-                    id="admin-password"
-                    type={showPassword ? 'text' : 'password'}
-                    required
-                    value={passwordInput}
-                    onChange={(e) => setPasswordInput(e.target.value)}
-                    placeholder="Enter password"
-                    className="min-h-[48px] w-full rounded-xl border border-[#D8CBB0] bg-white px-4 pr-12 text-base text-[#221431] focus:border-[#2A0C46] focus:outline-none focus:ring-2 focus:ring-[#D8B44A]/40"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((prev) => !prev)}
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    aria-pressed={showPassword}
-                    className="absolute right-1 top-1/2 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-lg text-[#6B587E] hover:bg-[#F0E8F7] hover:text-[#2A0C46] transition-colors focus-visible:outline-2 focus-visible:outline-[#2A0C46]"
-                  >
-                    {showPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
-                  </button>
-                </div>
+            {user && !isAdmin && (
+              <div className="rounded-xl border border-[#B45309]/30 bg-[#FEF3C7] px-4 py-3 text-sm text-[#78350F]">
+                Signed in as <strong>{user.email}</strong>, which is not the authorized shop owner account.
               </div>
+            )}
 
-              {!authStatus?.configured && (
-                <div>
-                  <label
-                    htmlFor="admin-password-confirm"
-                    className="mb-1.5 block text-xs font-semibold text-[#4F207A]"
-                  >
-                    Confirm Password
-                  </label>
-                  <div className="relative">
-                    <input
-                      id="admin-password-confirm"
-                      type={showConfirmPassword ? 'text' : 'password'}
-                      required
-                      value={confirmPasswordInput}
-                      onChange={(e) => setConfirmPasswordInput(e.target.value)}
-                      placeholder="Re-enter password"
-                      className="min-h-[48px] w-full rounded-xl border border-[#D8CBB0] bg-white px-4 pr-12 text-base text-[#221431] focus:border-[#2A0C46] focus:outline-none focus:ring-2 focus:ring-[#D8B44A]/40"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowConfirmPassword((prev) => !prev)}
-                      aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
-                      aria-pressed={showConfirmPassword}
-                      className="absolute right-1 top-1/2 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-lg text-[#6B587E] hover:bg-[#F0E8F7] hover:text-[#2A0C46] transition-colors focus-visible:outline-2 focus-visible:outline-[#2A0C46]"
-                    >
-                      {showConfirmPassword ? (
-                        <EyeOff className="h-5 w-5" />
-                      ) : (
-                        <Eye className="h-5 w-5" />
-                      )}
-                    </button>
-                  </div>
-                </div>
-              )}
+            <button
+              type="button"
+              disabled={authBusy}
+              onClick={() => void handleGoogleSignIn()}
+              className="flex min-h-[52px] w-full items-center justify-center gap-2.5 rounded-xl bg-[#2A0C46] px-5 py-3 text-sm font-semibold text-[#FBF4DC] hover:bg-[#3B1460] disabled:opacity-60 transition"
+            >
+              <span>{authBusy ? 'Opening Google Sign-In...' : 'Continue with Google'}</span>
+            </button>
 
-              <button
-                type="submit"
-                disabled={authBusy}
-                className="flex min-h-[50px] w-full items-center justify-center rounded-xl bg-[#2A0C46] px-5 py-3 text-sm font-semibold text-[#FBF4DC] hover:bg-[#3B1460] disabled:opacity-60 transition"
-              >
-                {authBusy
-                  ? 'Please wait...'
-                  : authStatus?.configured
-                  ? 'Sign In to Admin Panel'
-                  : 'Create Owner Login'}
-              </button>
-            </form>
+            <p className="text-xs leading-relaxed text-[#6B587E]">
+              Protected by Firebase Authentication &amp; Firestore security rules. Only the verified owner can update rates or view customer bookings.
+            </p>
           </div>
         ) : (
           /* AUTHENTICATED DASHBOARD */
@@ -483,7 +390,9 @@ export function AdminPanel({onBack, onRatesUpdated}: AdminPanelProps) {
             {/* Summary strip */}
             <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
               <div>
-                <p className="text-xs font-medium text-[#6B587E]">Signed in as {ownerEmail}</p>
+                <p className="text-xs font-medium text-[#6B587E]">
+                  Signed in as {user?.email}
+                </p>
                 <h2 className="font-display text-3xl font-bold text-[#2A0C46]">
                   Live Shop Dashboard
                 </h2>
@@ -528,10 +437,7 @@ export function AdminPanel({onBack, onRatesUpdated}: AdminPanelProps) {
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setActiveTab('bookings');
-                  void fetchBookings(token);
-                }}
+                onClick={() => setActiveTab('bookings')}
                 className={`min-h-[44px] rounded-lg px-5 py-2 text-sm font-semibold transition whitespace-nowrap ${
                   activeTab === 'bookings'
                     ? 'bg-[#2A0C46] text-[#FBF4DC] shadow-xs'
@@ -567,7 +473,7 @@ export function AdminPanel({onBack, onRatesUpdated}: AdminPanelProps) {
                   </h3>
                   {ratesUpdatedAt && (
                     <span className="text-xs text-[#6B587E] tabular-nums">
-                      Last updated: {formatDateTime(ratesUpdatedAt, 'en')}
+                      Last published: {formatDateTime(ratesUpdatedAt, 'en')}
                     </span>
                   )}
                 </div>
@@ -649,7 +555,7 @@ export function AdminPanel({onBack, onRatesUpdated}: AdminPanelProps) {
 
                 <div className="flex flex-wrap items-center justify-between gap-4 border-t border-[#E5D9BE] pt-5">
                   <p className="text-xs text-[#6B587E]">
-                    Saving publishes rates immediately to every open customer screen without refresh.
+                    Saving publishes rates immediately to every open customer phone via Firebase real-time sync.
                   </p>
                   <button
                     type="submit"
@@ -657,7 +563,7 @@ export function AdminPanel({onBack, onRatesUpdated}: AdminPanelProps) {
                     className="flex min-h-[50px] items-center justify-center gap-2 rounded-xl bg-[#D8B44A] px-6 py-3 text-sm font-bold text-[#1A062B] hover:bg-[#E6CB78] disabled:opacity-60 transition"
                   >
                     <Save className="h-4 w-4" />
-                    {savingRates ? 'Saving...' : 'Save & Publish Live Rates'}
+                    {savingRates ? 'Publishing...' : 'Save & Publish Live Rates'}
                   </button>
                 </div>
               </form>
@@ -666,32 +572,21 @@ export function AdminPanel({onBack, onRatesUpdated}: AdminPanelProps) {
             {/* BOOKINGS TAB */}
             {activeTab === 'bookings' && (
               <div className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex flex-wrap items-center gap-1 rounded-xl bg-[#F2EBD9] p-1">
-                    {(['All', 'Pending', 'Confirmed', 'Cancelled'] as const).map((status) => (
-                      <button
-                        key={status}
-                        type="button"
-                        onClick={() => setStatusFilter(status)}
-                        className={`min-h-[40px] rounded-lg px-3.5 text-xs font-semibold transition whitespace-nowrap ${
-                          statusFilter === status
-                            ? 'bg-[#FCF9F2] text-[#2A0C46] shadow-xs'
-                            : 'text-[#5A486C] hover:text-[#2A0C46]'
-                        }`}
-                      >
-                        {status}
-                      </button>
-                    ))}
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => void fetchBookings(token)}
-                    className="flex min-h-[42px] items-center gap-1.5 rounded-xl border border-[#D8CBB0] bg-[#FCF9F2] px-3.5 text-xs font-semibold text-[#2A0C46] hover:bg-[#F2EBD9] transition"
-                  >
-                    <RefreshCw className={`h-3.5 w-3.5 ${loadingBookings ? 'animate-spin' : ''}`} />
-                    Refresh
-                  </button>
+                <div className="flex flex-wrap items-center gap-1 rounded-xl bg-[#F2EBD9] p-1 w-fit">
+                  {(['All', 'Pending', 'Confirmed', 'Cancelled'] as const).map((status) => (
+                    <button
+                      key={status}
+                      type="button"
+                      onClick={() => setStatusFilter(status)}
+                      className={`min-h-[40px] rounded-lg px-3.5 text-xs font-semibold transition whitespace-nowrap ${
+                        statusFilter === status
+                          ? 'bg-[#FCF9F2] text-[#2A0C46] shadow-xs'
+                          : 'text-[#5A486C] hover:text-[#2A0C46]'
+                      }`}
+                    >
+                      {status}
+                    </button>
+                  ))}
                 </div>
 
                 {loadingBookings && bookings.length === 0 ? (
@@ -752,7 +647,7 @@ export function AdminPanel({onBack, onRatesUpdated}: AdminPanelProps) {
 
                           <div className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-3">
                             <div>
-                              <span className="block text-xs text-[#6B587E]">Mobile (OTP Verified)</span>
+                              <span className="block text-xs text-[#6B587E]">Mobile</span>
                               <span className="font-semibold text-[#221431] tabular-nums">
                                 +91 {booking.customerMobile}
                               </span>

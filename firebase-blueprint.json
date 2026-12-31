@@ -1,0 +1,188 @@
+{
+  "entities": {
+    "MetalRate": {
+      "title": "MetalRate",
+      "description": "Selling (base) and buying (purchase) rate in INR for a bullion unit.",
+      "type": "object",
+      "properties": {
+        "base": {
+          "type": "number",
+          "description": "Shop selling rate in INR."
+        },
+        "purchase": {
+          "type": "number",
+          "description": "Shop buying rate in INR."
+        }
+      },
+      "required": ["base", "purchase"]
+    },
+    "RatesSnapshot": {
+      "title": "RatesSnapshot",
+      "description": "Current published gold and silver bullion rates displayed publicly.",
+      "type": "object",
+      "properties": {
+        "gold24k": {
+          "$ref": "#/entities/MetalRate",
+          "description": "24K Gold (99.50%, per 10g)"
+        },
+        "gold22k": {
+          "$ref": "#/entities/MetalRate",
+          "description": "22K Gold (91.6%, per 10g)"
+        },
+        "silver": {
+          "$ref": "#/entities/MetalRate",
+          "description": "Silver (99.9%, per 1000g)"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest rate update."
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Display name or email of the owner who published the rates."
+        }
+      },
+      "required": ["gold24k", "gold22k", "silver", "updatedAt", "updatedBy"]
+    },
+    "Booking": {
+      "title": "Booking",
+      "description": "Customer gold or silver booking request (contains PII, readable only by shop admin).",
+      "type": "object",
+      "properties": {
+        "bookingCode": {
+          "type": "string",
+          "pattern": "^RJ-[0-9]{4}-[0-9]{4,8}$",
+          "maxLength": 20,
+          "description": "Human-readable booking request reference code."
+        },
+        "metal": {
+          "type": "string",
+          "enum": ["gold24k", "gold22k", "silver"],
+          "description": "Selected metal identifier."
+        },
+        "purity": {
+          "type": "string",
+          "enum": ["99.50%", "91.6%", "99.9%"],
+          "description": "Hallmark purity string matching the metal."
+        },
+        "unitGrams": {
+          "type": "number",
+          "description": "Pricing unit in grams (10 for gold, 1000 for silver)."
+        },
+        "weightGrams": {
+          "type": "number",
+          "description": "Requested weight in grams."
+        },
+        "baseRateAtBooking": {
+          "type": "number",
+          "description": "Shop base rate per unit at booking time."
+        },
+        "perGramRate": {
+          "type": "number",
+          "description": "Per-gram rate derived from base rate at booking time."
+        },
+        "estimatedTotal": {
+          "type": "number",
+          "description": "Estimated INR total before GST."
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120,
+          "description": "Customer full name."
+        },
+        "customerMobile": {
+          "type": "string",
+          "pattern": "^[6-9][0-9]{9}$",
+          "maxLength": 10,
+          "description": "10-digit Indian mobile number."
+        },
+        "customerAddress": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 320,
+          "description": "Customer postal address."
+        },
+        "phoneVerified": {
+          "type": "boolean",
+          "description": "Whether the mobile number was verified via Firebase Phone Auth."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Pending", "Confirmed", "Cancelled"],
+          "description": "Booking workflow state managed by the shop owner."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Optional owner notes."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when booking was submitted."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest status update."
+        }
+      },
+      "required": [
+        "bookingCode",
+        "metal",
+        "purity",
+        "unitGrams",
+        "weightGrams",
+        "baseRateAtBooking",
+        "perGramRate",
+        "estimatedTotal",
+        "customerName",
+        "customerMobile",
+        "customerAddress",
+        "phoneVerified",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Allowlisted owner UID document granting admin access.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "admin"]
+        }
+      },
+      "required": ["email", "role"]
+    }
+  },
+  "firestore": {
+    "/rates/{rateId}": {
+      "schema": {
+        "$ref": "#/entities/RatesSnapshot"
+      },
+      "description": "Single public live rates document at /rates/live. Readable by anyone; writable only by verified admin."
+    },
+    "/bookings/{bookingId}": {
+      "schema": {
+        "$ref": "#/entities/Booking"
+      },
+      "description": "Customer booking requests containing PII. Anyone can create a valid Pending request; only verified admin can read, list, update status, or delete."
+    },
+    "/admins/{adminId}": {
+      "schema": {
+        "$ref": "#/entities/AdminUser"
+      },
+      "description": "Trusted admin role registry. Read allowed only by self or existing admin; client writes blocked."
+    }
+  }
+}

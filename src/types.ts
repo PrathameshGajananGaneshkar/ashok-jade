@@ -15,7 +15,17 @@ export interface RatesSnapshot {
   silver: MetalRate;
   updatedAt: string;
   updatedBy: string;
+  isDefault?: boolean;
 }
+
+export const DEFAULT_RATES: RatesSnapshot = {
+  gold24k: {base: 87500, purchase: 85800},
+  gold22k: {base: 80200, purchase: 78400},
+  silver: {base: 98500, purchase: 95500},
+  updatedAt: new Date().toISOString(),
+  updatedBy: 'Ashok Jade & Sons',
+  isDefault: true,
+};
 
 export interface BookingRecord {
   id: string;

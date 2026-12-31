@@ -4,9 +4,10 @@ import {
   ArrowRight,
   CheckCircle2,
   MessageCircle,
-  ShieldCheck,
   X,
 } from 'lucide-react';
+import {doc, serverTimestamp, setDoc} from 'firebase/firestore';
+import {auth, db, handleFirestoreError, OperationType} from '../firebase';
 import type {CopyDict} from '../i18n';
 import {
   METALS,
@@ -34,6 +35,12 @@ interface BookingModalProps {
 
 const INDIAN_MOBILE_RE = /^[6-9]\d{9}$/;
 
+function generateBookingCode(): string {
+  const year = new Date().getFullYear();
+  const num = Math.floor(100000 + Math.random() * 900000);
+  return `RJ-${year}-${num}`;
+}
+
 export function BookingModal({
   open,
   initialMetal,
@@ -51,14 +58,6 @@ export function BookingModal({
   const [mobile, setMobile] = useState('');
   const [address, setAddress] = useState('');
 
-  const [otpSent, setOtpSent] = useState(false);
-  const [demoOtp, setDemoOtp] = useState<string | null>(null);
-  const [otpInput, setOtpInput] = useState('');
-  const [otpToken, setOtpToken] = useState<string | null>(null);
-  const [verifiedMobile, setVerifiedMobile] = useState<string | null>(null);
-
-  const [sendingOtp, setSendingOtp] = useState(false);
-  const [verifyingOtp, setVerifyingOtp] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedBooking, setSavedBooking] = useState<BookingRecord | null>(null);
@@ -76,11 +75,6 @@ export function BookingModal({
       );
       setError(null);
       setSavedBooking(null);
-      setOtpSent(false);
-      setDemoOtp(null);
-      setOtpInput('');
-      setOtpToken(null);
-      setVerifiedMobile(null);
     }
   }, [open, initialMetal, initialWeightGrams]);
 
@@ -91,8 +85,7 @@ export function BookingModal({
   const perGram = baseRate > 0 ? getPerGramRate(baseRate, meta.unitGrams) : 0;
   const weightNum = Number(weightStr);
   const validWeight = Number.isFinite(weightNum) && weightNum > 0 ? weightNum : 0;
-  const estimatedTotal = Math.round(validWeight * perGram);
-  const isMobileVerified = Boolean(otpToken && verifiedMobile === mobile.trim());
+  const estimatedTotal = Math.max(1, Math.round(validWeight * perGram));
 
   const handleContinueStep2 = () => {
     if (validWeight <= 0) {
@@ -103,114 +96,91 @@ export function BookingModal({
     setStep(2);
   };
 
-  const handleSendOtp = async () => {
+  const handleSubmitBooking = async () => {
+    const cleanName = fullName.trim();
     const cleanMobile = mobile.trim();
+    const cleanAddress = address.trim();
+
+    if (cleanName.length < 2 || cleanName.length > 120) {
+      setError(copy.invalidName);
+      return;
+    }
     if (!INDIAN_MOBILE_RE.test(cleanMobile)) {
       setError(copy.invalidMobile);
       return;
     }
-    setError(null);
-    setSendingOtp(true);
-    try {
-      const res = await fetch('/api/bookings/send-otp', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({mobile: cleanMobile}),
-      });
-      const data = (await res.json()) as {
-        ok?: boolean;
-        error?: string;
-        demoOtp?: string;
-      };
-      if (!res.ok) {
-        setError(data.error || 'Could not send OTP.');
-        return;
-      }
-      setOtpSent(true);
-      setDemoOtp(data.demoOtp ?? null);
-      setOtpInput('');
-      setOtpToken(null);
-      setVerifiedMobile(null);
-    } catch {
-      setError('Network error while requesting OTP. Check your connection.');
-    } finally {
-      setSendingOtp(false);
-    }
-  };
-
-  const handleVerifyOtp = async () => {
-    const cleanMobile = mobile.trim();
-    if (!/^\d{6}$/.test(otpInput.trim())) {
-      setError('Enter the 6-digit verification code.');
-      return;
-    }
-    setError(null);
-    setVerifyingOtp(true);
-    try {
-      const res = await fetch('/api/bookings/verify-otp', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({mobile: cleanMobile, otp: otpInput.trim()}),
-      });
-      const data = (await res.json()) as {
-        ok?: boolean;
-        otpToken?: string;
-        error?: string;
-      };
-      if (!res.ok || !data.otpToken) {
-        setError(data.error || 'OTP verification failed.');
-        return;
-      }
-      setOtpToken(data.otpToken);
-      setVerifiedMobile(cleanMobile);
-    } catch {
-      setError('Network error while verifying OTP.');
-    } finally {
-      setVerifyingOtp(false);
-    }
-  };
-
-  const handleSubmitBooking = async () => {
-    if (fullName.trim().length < 2) {
-      setError(copy.invalidName);
-      return;
-    }
-    if (!INDIAN_MOBILE_RE.test(mobile.trim())) {
-      setError(copy.invalidMobile);
-      return;
-    }
-    if (address.trim().length < 5) {
+    if (cleanAddress.length < 5 || cleanAddress.length > 320) {
       setError(copy.invalidAddress);
       return;
     }
-    if (!isMobileVerified || !otpToken) {
-      setError(copy.verifyMobileFirst);
+    if (baseRate <= 0 || validWeight <= 0 || validWeight > 50000) {
+      setError(copy.invalidWeight);
       return;
     }
+
     setError(null);
     setSubmitting(true);
+
+    const bookingId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().replace(/[^a-zA-Z0-9_-]/g, '')
+        : `bk_${Date.now()}_${Math.floor(Math.random() * 100000)}`;
+    const bookingCode = generateBookingCode();
+    const nowIso = new Date().toISOString();
+    const roundedWeight = Number(validWeight.toFixed(3));
+    const roundedPerGram = Number(perGram.toFixed(2));
+    const isPhoneAuthed = Boolean(auth.currentUser?.phoneNumber);
+
+    const path = `bookings/${bookingId}`;
     try {
-      const res = await fetch('/api/bookings', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({
-          metal,
-          weightGrams: validWeight,
-          customerName: fullName.trim(),
-          customerMobile: mobile.trim(),
-          customerAddress: address.trim(),
-          otpToken,
-        }),
+      await setDoc(doc(db, 'bookings', bookingId), {
+        bookingCode,
+        metal,
+        purity: meta.purity,
+        unitGrams: meta.unitGrams,
+        weightGrams: roundedWeight,
+        baseRateAtBooking: Math.round(baseRate),
+        perGramRate: roundedPerGram,
+        estimatedTotal,
+        customerName: cleanName,
+        customerMobile: cleanMobile,
+        customerAddress: cleanAddress,
+        phoneVerified: isPhoneAuthed,
+        status: 'Pending',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
       });
-      const data = (await res.json()) as BookingRecord & {error?: string};
-      if (!res.ok) {
-        setError(data.error || 'Unable to save booking request.');
-        return;
-      }
-      setSavedBooking(data);
+
+      const localReceipt: BookingRecord = {
+        id: bookingId,
+        bookingCode,
+        metal,
+        purity: meta.purity,
+        unitGrams: meta.unitGrams,
+        weightGrams: roundedWeight,
+        baseRateAtBooking: Math.round(baseRate),
+        perGramRate: roundedPerGram,
+        estimatedTotal,
+        customerName: cleanName,
+        customerMobile: cleanMobile,
+        customerAddress: cleanAddress,
+        phoneVerified: isPhoneAuthed,
+        status: 'Pending',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      setSavedBooking(localReceipt);
       setStep(3);
-    } catch {
-      setError('Offline or server unavailable. Please call the shop directly.');
+    } catch (err) {
+      try {
+        handleFirestoreError(err, OperationType.CREATE, path);
+      } catch {
+        setError(
+          lang === 'mr'
+            ? 'बुकिंग जतन होऊ शकली नाही. कृपया इंटरनेट तपासा किंवा दुकानात कॉल करा.'
+            : 'Unable to save booking request. Check your connection or call the shop.',
+        );
+      }
     } finally {
       setSubmitting(false);
     }
@@ -264,7 +234,8 @@ export function BookingModal({
             </h2>
             <p className="mt-0.5 text-xs font-medium text-[#6B587E]">
               {step === 1 && copy.bookingStep1}
-              {step === 2 && copy.bookingStep2}
+              {step === 2 &&
+                (lang === 'mr' ? 'पायरी २ · तुमची माहिती' : 'Step 2 · Your Details')}
               {step === 3 && copy.bookingDone}
             </p>
           </div>
@@ -411,6 +382,7 @@ export function BookingModal({
                   <input
                     id="booking-name"
                     type="text"
+                    maxLength={120}
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
                     placeholder={copy.fullNamePlaceholder}
@@ -425,87 +397,23 @@ export function BookingModal({
                   >
                     {copy.mobileNumber}
                   </label>
-                  <div className="flex gap-2">
-                    <div className="relative flex-1">
-                      <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-sm font-semibold text-[#6B587E]">
-                        +91
-                      </span>
-                      <input
-                        id="booking-mobile"
-                        type="tel"
-                        inputMode="numeric"
-                        maxLength={10}
-                        value={mobile}
-                        onChange={(e) => {
-                          const digits = e.target.value.replace(/\D/g, '').slice(0, 10);
-                          setMobile(digits);
-                          if (digits !== verifiedMobile) {
-                            setOtpToken(null);
-                            setVerifiedMobile(null);
-                          }
-                        }}
-                        placeholder={copy.mobilePlaceholder}
-                        className="min-h-[48px] w-full rounded-xl border border-[#D8CBB0] bg-white pl-12 pr-3 text-base font-medium text-[#221431] tabular-nums focus:border-[#2A0C46] focus:outline-none focus:ring-2 focus:ring-[#D8B44A]/40"
-                      />
-                    </div>
-                    {!isMobileVerified && (
-                      <button
-                        type="button"
-                        disabled={sendingOtp}
-                        onClick={handleSendOtp}
-                        className="min-h-[48px] shrink-0 rounded-xl bg-[#2A0C46] px-4 text-xs font-semibold text-[#FBF4DC] hover:bg-[#3B1460] disabled:opacity-60 transition whitespace-nowrap"
-                      >
-                        {sendingOtp
-                          ? copy.sendingOtp
-                          : otpSent
-                          ? copy.otpResend
-                          : copy.sendOtp}
-                      </button>
-                    )}
+                  <div className="relative">
+                    <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-sm font-semibold text-[#6B587E]">
+                      +91
+                    </span>
+                    <input
+                      id="booking-mobile"
+                      type="tel"
+                      inputMode="numeric"
+                      maxLength={10}
+                      value={mobile}
+                      onChange={(e) =>
+                        setMobile(e.target.value.replace(/\D/g, '').slice(0, 10))
+                      }
+                      placeholder={copy.mobilePlaceholder}
+                      className="min-h-[48px] w-full rounded-xl border border-[#D8CBB0] bg-white pl-12 pr-3 text-base font-medium text-[#221431] tabular-nums focus:border-[#2A0C46] focus:outline-none focus:ring-2 focus:ring-[#D8B44A]/40"
+                    />
                   </div>
-
-                  {isMobileVerified && (
-                    <p className="mt-2 flex items-center gap-1.5 text-xs font-semibold text-[#166534]">
-                      <ShieldCheck className="h-4 w-4" />
-                      {copy.otpVerified}
-                    </p>
-                  )}
-
-                  {otpSent && !isMobileVerified && (
-                    <div className="mt-3 space-y-2.5 rounded-2xl border border-[#D8B44A]/60 bg-[#FBF4DC] p-3.5">
-                      {demoOtp && (
-                        <p className="text-xs leading-relaxed text-[#4F207A]">
-                          <strong className="text-[#2A0C46]">{copy.smsNoticeTitle}:</strong>{' '}
-                          {copy.smsNoticeBody}{' '}
-                          <span className="font-mono text-sm font-bold tracking-widest text-[#2A0C46]">
-                            {demoOtp}
-                          </span>
-                        </p>
-                      )}
-                      <div className="flex gap-2">
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          maxLength={6}
-                          value={otpInput}
-                          onChange={(e) =>
-                            setOtpInput(e.target.value.replace(/\D/g, '').slice(0, 6))
-                          }
-                          placeholder={copy.otpPlaceholder}
-                          aria-label={copy.otpLabel}
-                          className="min-h-[46px] flex-1 rounded-xl border border-[#D8CBB0] bg-white px-3 text-center text-base font-bold tracking-widest text-[#2A0C46] tabular-nums focus:border-[#2A0C46] focus:outline-none"
-                        />
-                        <button
-                          type="button"
-                          disabled={verifyingOtp}
-                          onClick={handleVerifyOtp}
-                          className="min-h-[46px] shrink-0 rounded-xl bg-[#C69A28] px-4 text-xs font-bold text-[#1A062B] hover:bg-[#D8B44A] disabled:opacity-60 transition whitespace-nowrap"
-                        >
-                          {verifyingOtp ? copy.verifyingOtp : copy.verifyOtp}
-                        </button>
-                      </div>
-                    </div>
-                  )}
                 </div>
 
                 <div>
@@ -518,6 +426,7 @@ export function BookingModal({
                   <textarea
                     id="booking-address"
                     rows={3}
+                    maxLength={320}
                     value={address}
                     onChange={(e) => setAddress(e.target.value)}
                     placeholder={copy.addressPlaceholder}
@@ -604,7 +513,7 @@ export function BookingModal({
           )}
         </div>
 
-        {/* Sticky action footer inside sheet */}
+        {/* Sticky action footer */}
         <div className="border-t border-[#E5D9BE] bg-[#FCF9F2] px-6 py-4 pb-safe">
           {step === 1 && (
             <button
@@ -633,7 +542,7 @@ export function BookingModal({
               <button
                 type="button"
                 disabled={submitting}
-                onClick={handleSubmitBooking}
+                onClick={() => void handleSubmitBooking()}
                 className="flex min-h-[50px] flex-1 items-center justify-center rounded-xl bg-[#D8B44A] px-5 text-sm font-bold text-[#1A062B] hover:bg-[#E6CB78] disabled:opacity-60 transition"
               >
                 {submitting ? copy.submittingBooking : copy.submitBooking}

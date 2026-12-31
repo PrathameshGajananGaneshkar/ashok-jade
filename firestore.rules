@@ -1,0 +1,152 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email_verified == true &&
+         request.auth.token.email == 'p.ganeshkar8788@gmail.com') ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidMetalRate(rate) {
+      return rate is map &&
+        rate.keys().hasAll(['base', 'purchase']) &&
+        rate.keys().hasOnly(['base', 'purchase']) &&
+        rate.base is number && rate.base > 0 && rate.base <= 10000000 &&
+        rate.purchase is number && rate.purchase > 0 && rate.purchase <= 10000000;
+    }
+
+    function isValidRates(data) {
+      return data is map &&
+        data.keys().hasAll(['gold24k', 'gold22k', 'silver', 'updatedAt', 'updatedBy']) &&
+        data.keys().hasOnly(['gold24k', 'gold22k', 'silver', 'updatedAt', 'updatedBy']) &&
+        isValidMetalRate(data.gold24k) &&
+        isValidMetalRate(data.gold22k) &&
+        isValidMetalRate(data.silver) &&
+        data.updatedAt is timestamp &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 160;
+    }
+
+    function isConsistentMetalSpec(metal, purity, unitGrams) {
+      return (metal == 'gold24k' && purity == '99.50%' && unitGrams == 10) ||
+        (metal == 'gold22k' && purity == '91.6%' && unitGrams == 10) ||
+        (metal == 'silver' && purity == '99.9%' && unitGrams == 1000);
+    }
+
+    function isValidBooking(data) {
+      return data is map &&
+        data.keys().hasAll([
+          'bookingCode', 'metal', 'purity', 'unitGrams', 'weightGrams',
+          'baseRateAtBooking', 'perGramRate', 'estimatedTotal',
+          'customerName', 'customerMobile', 'customerAddress',
+          'phoneVerified', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'bookingCode', 'metal', 'purity', 'unitGrams', 'weightGrams',
+          'baseRateAtBooking', 'perGramRate', 'estimatedTotal',
+          'customerName', 'customerMobile', 'customerAddress',
+          'phoneVerified', 'status', 'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        data.bookingCode is string &&
+        data.bookingCode.size() >= 7 && data.bookingCode.size() <= 20 &&
+        data.bookingCode.matches('^RJ-[0-9]{4}-[0-9]{4,8}$') &&
+        data.metal in ['gold24k', 'gold22k', 'silver'] &&
+        data.purity in ['99.50%', '91.6%', '99.9%'] &&
+        data.unitGrams in [10, 1000] &&
+        isConsistentMetalSpec(data.metal, data.purity, data.unitGrams) &&
+        data.weightGrams is number && data.weightGrams > 0 && data.weightGrams <= 50000 &&
+        data.baseRateAtBooking is number && data.baseRateAtBooking > 0 && data.baseRateAtBooking <= 10000000 &&
+        data.perGramRate is number && data.perGramRate > 0 && data.perGramRate <= 1000000 &&
+        data.estimatedTotal is number && data.estimatedTotal > 0 && data.estimatedTotal <= 5000000000 &&
+        data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 120 &&
+        data.customerMobile is string && data.customerMobile.size() == 10 &&
+        data.customerMobile.matches('^[6-9][0-9]{9}$') &&
+        data.customerAddress is string && data.customerAddress.size() >= 5 && data.customerAddress.size() <= 320 &&
+        data.phoneVerified is bool &&
+        data.status in ['Pending', 'Confirmed', 'Cancelled'] &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 300)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Public live bullion rates document (/rates/live)
+    match /rates/{rateId} {
+      allow get: if isValidId(rateId) && rateId == 'live';
+      allow list: if false;
+      allow create: if isValidId(rateId) &&
+        rateId == 'live' &&
+        isValidRates(incoming()) &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isValidId(rateId) &&
+        rateId == 'live' &&
+        isValidRates(incoming()) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['gold24k', 'gold22k', 'silver', 'updatedAt', 'updatedBy']) &&
+        isAdmin();
+      allow delete: if false;
+    }
+
+    // Customer booking requests (PII isolated strictly to admin)
+    match /bookings/{bookingId} {
+      allow get: if isValidId(bookingId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(bookingId) &&
+        isValidBooking(incoming()) &&
+        incoming().status == 'Pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().phoneVerified == false ||
+          (isSignedIn() && request.auth.token.phone_number != null)
+        );
+      allow update: if isValidId(bookingId) &&
+        isValidBooking(incoming()) &&
+        isAdmin() &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().bookingCode == existing().bookingCode &&
+        incoming().metal == existing().metal &&
+        incoming().purity == existing().purity &&
+        incoming().unitGrams == existing().unitGrams &&
+        incoming().weightGrams == existing().weightGrams &&
+        incoming().baseRateAtBooking == existing().baseRateAtBooking &&
+        incoming().perGramRate == existing().perGramRate &&
+        incoming().estimatedTotal == existing().estimatedTotal &&
+        incoming().customerName == existing().customerName &&
+        incoming().customerMobile == existing().customerMobile &&
+        incoming().customerAddress == existing().customerAddress &&
+        incoming().phoneVerified == existing().phoneVerified &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updatedAt']);
+      allow delete: if isValidId(bookingId) && isAdmin();
+    }
+
+    // Trusted admin role records (read-only for self/admin; client writes denied)
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && isSignedIn() && (request.auth.uid == adminId || isAdmin());
+      allow list, create, update, delete: if false;
+    }
+  }
+}

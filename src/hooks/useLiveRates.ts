@@ -1,7 +1,9 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
-import type {RatesSnapshot} from '../types';
+import {Timestamp, doc, getDoc, onSnapshot} from 'firebase/firestore';
+import {db, handleFirestoreError, OperationType} from '../firebase';
+import {DEFAULT_RATES, type RatesSnapshot} from '../types';
 
-const CACHE_KEY = 'rajureshwar_cached_rates_v1';
+const CACHE_KEY = 'rajureshwar_cached_rates_v2';
 
 function readCachedRates(): RatesSnapshot | null {
   try {
@@ -30,6 +32,29 @@ function writeCachedRates(rates: RatesSnapshot): void {
   }
 }
 
+function parseFirestoreRates(data: Record<string, unknown>): RatesSnapshot {
+  const updatedAtRaw = data.updatedAt;
+  let updatedAtIso = new Date().toISOString();
+  if (updatedAtRaw instanceof Timestamp) {
+    updatedAtIso = updatedAtRaw.toDate().toISOString();
+  } else if (typeof updatedAtRaw === 'string') {
+    updatedAtIso = updatedAtRaw;
+  }
+
+  const g24 = (data.gold24k ?? DEFAULT_RATES.gold24k) as {base: number; purchase: number};
+  const g22 = (data.gold22k ?? DEFAULT_RATES.gold22k) as {base: number; purchase: number};
+  const sil = (data.silver ?? DEFAULT_RATES.silver) as {base: number; purchase: number};
+
+  return {
+    gold24k: {base: Number(g24.base), purchase: Number(g24.purchase)},
+    gold22k: {base: Number(g22.base), purchase: Number(g22.purchase)},
+    silver: {base: Number(sil.base), purchase: Number(sil.purchase)},
+    updatedAt: updatedAtIso,
+    updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : 'Ashok Jade & Sons',
+    isDefault: false,
+  };
+}
+
 export function useOnlineStatus(): boolean {
   const [isOnline, setIsOnline] = useState(
     typeof navigator !== 'undefined' ? navigator.onLine : true,
@@ -53,25 +78,31 @@ export function useOnlineStatus(): boolean {
 
 export function useLiveRates() {
   const isOnline = useOnlineStatus();
-  const [rates, setRates] = useState<RatesSnapshot | null>(() =>
-    typeof window !== 'undefined' ? readCachedRates() : null,
-  );
-  const [loading, setLoading] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? readCachedRates() === null : true,
-  );
+  const [rates, setRates] = useState<RatesSnapshot>(() => {
+    if (typeof window !== 'undefined') {
+      return readCachedRates() ?? DEFAULT_RATES;
+    }
+    return DEFAULT_RATES;
+  });
+  const [loading, setLoading] = useState<boolean>(false);
   const [isStale, setIsStale] = useState<boolean>(!isOnline);
   const [lastFlashKey, setLastFlashKey] = useState<number>(0);
-  const [streamConnected, setStreamConnected] = useState<boolean>(false);
-  const prevUpdatedAtRef = useRef<string | null>(rates?.updatedAt ?? null);
+  const prevUpdatedAtRef = useRef<string | null>(rates.updatedAt);
 
   const applyRates = useCallback((next: RatesSnapshot, fromLive: boolean) => {
     setRates(next);
-    writeCachedRates(next);
+    if (!next.isDefault) {
+      writeCachedRates(next);
+    }
     setLoading(false);
     if (fromLive) {
       setIsStale(false);
     }
-    if (prevUpdatedAtRef.current && prevUpdatedAtRef.current !== next.updatedAt) {
+    if (
+      prevUpdatedAtRef.current &&
+      prevUpdatedAtRef.current !== next.updatedAt &&
+      !next.isDefault
+    ) {
       setLastFlashKey((k) => k + 1);
     }
     prevUpdatedAtRef.current = next.updatedAt;
@@ -80,15 +111,23 @@ export function useLiveRates() {
   const refresh = useCallback(async () => {
     if (!navigator.onLine) {
       setIsStale(true);
-      setLoading(false);
       return;
     }
+    setLoading(true);
+    const path = 'rates/live';
     try {
-      const res = await fetch('/api/rates', {cache: 'no-store'});
-      if (!res.ok) throw new Error('Failed to fetch rates');
-      const data = (await res.json()) as RatesSnapshot;
-      applyRates(data, true);
-    } catch {
+      const snap = await getDoc(doc(db, 'rates', 'live'));
+      if (snap.exists()) {
+        applyRates(parseFirestoreRates(snap.data() as Record<string, unknown>), true);
+      } else {
+        setIsStale(false);
+        setLoading(false);
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (msg.toLowerCase().includes('permission')) {
+        handleFirestoreError(error, OperationType.GET, path);
+      }
       setIsStale(true);
       setLoading(false);
     }
@@ -97,55 +136,43 @@ export function useLiveRates() {
   useEffect(() => {
     if (!isOnline) {
       setIsStale(true);
-      setStreamConnected(false);
       return;
     }
 
-    let cancelled = false;
-    void refresh();
-
-    const eventSource = new EventSource('/api/rates/stream');
-
-    const handleRatesEvent = (event: MessageEvent<string>) => {
-      if (cancelled) return;
-      try {
-        const data = JSON.parse(event.data) as RatesSnapshot;
-        applyRates(data, true);
-        setStreamConnected(true);
-      } catch {
-        // Ignore malformed SSE payload
-      }
-    };
-
-    eventSource.addEventListener('rates', handleRatesEvent as EventListener);
-    eventSource.onopen = () => {
-      if (!cancelled) {
-        setStreamConnected(true);
-        setIsStale(false);
-      }
-    };
-    eventSource.onerror = () => {
-      if (!cancelled) {
-        setStreamConnected(false);
-        if (!navigator.onLine) {
-          setIsStale(true);
+    const path = 'rates/live';
+    const unsubscribe = onSnapshot(
+      doc(db, 'rates', 'live'),
+      (snap) => {
+        if (snap.exists()) {
+          applyRates(parseFirestoreRates(snap.data() as Record<string, unknown>), true);
+        } else {
+          // Brand-new Firestore database before owner publishes first live rate
+          setIsStale(false);
+          setLoading(false);
         }
-      }
-    };
+      },
+      (error) => {
+        const msg = error instanceof Error ? error.message : String(error);
+        if (msg.toLowerCase().includes('permission')) {
+          try {
+            handleFirestoreError(error, OperationType.GET, path);
+          } catch {
+            // Surface warning banner gracefully without breaking customer view
+          }
+        }
+        setIsStale(true);
+        setLoading(false);
+      },
+    );
 
-    return () => {
-      cancelled = true;
-      eventSource.removeEventListener('rates', handleRatesEvent as EventListener);
-      eventSource.close();
-    };
-  }, [isOnline, applyRates, refresh]);
+    return unsubscribe;
+  }, [isOnline, applyRates]);
 
   return {
     rates,
     loading,
     isOnline,
     isStale: !isOnline || isStale,
-    streamConnected,
     lastFlashKey,
     refresh,
   };
