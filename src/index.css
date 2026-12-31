@@ -1,0 +1,91 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Cormorant Garamond", "Noto Sans Devanagari", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", "Noto Sans Devanagari", system-ui, -apple-system, sans-serif;
+
+  --color-royal-950: #1A062B;
+  --color-royal-900: #2A0C46;
+  --color-royal-800: #3B1460;
+  --color-royal-700: #4F207A;
+  --color-royal-100: #F0E8F7;
+
+  --color-gold-600: #9E7416;
+  --color-gold-500: #C69A28;
+  --color-gold-400: #D8B44A;
+  --color-gold-300: #E6CB78;
+  --color-gold-100: #FBF4DC;
+
+  --color-cream-50: #FCF9F2;
+  --color-cream-100: #FAF6EE;
+  --color-cream-200: #F2EBD9;
+  --color-cream-300: #E5D9BE;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #FAF6EE;
+    color: #221431;
+    scroll-behavior: smooth;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    overflow-x: hidden;
+  }
+
+  .font-display {
+    font-family: var(--font-display);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .pb-safe {
+    padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+  }
+
+  .pt-safe {
+    padding-top: env(safe-area-inset-top);
+  }
+}
+
+@keyframes rateFlash {
+  0% {
+    background-color: rgba(216, 180, 74, 0.38);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+.rate-flash {
+  animation: rateFlash 1.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes sheetSlideUp {
+  from {
+    transform: translateY(24px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+.sheet-enter {
+  animation: sheetSlideUp 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rate-flash,
+  .sheet-enter {
+    animation: none;
+  }
+  html {
+    scroll-behavior: auto;
+  }
+}

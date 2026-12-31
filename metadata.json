@@ -1,0 +1,6 @@
+{
+  "name": "Ashok Jade & Sons Rajureshwar Jewellers",
+  "description": "Live gold and silver rates, bilingual English/Marathi calculator, and quick booking app for Ashok Jade & Sons Rajureshwar Jewellers, Chikhli.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
