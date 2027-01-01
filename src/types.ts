@@ -73,7 +73,7 @@ export const SHOP_INFO = {
     'https://www.google.com/maps/search/?api=1&query=Anuradha+Urban+opposite+Central+Bank+Siddhartha+Nagar+Chikhli+Maharashtra+443201',
   mapsEmbedUrl:
     'https://www.google.com/maps/embed?pb=!1m18!1m12!1m3!1d2888.583305106446!2d76.25725237385463!3d20.340296511071124!2m3!1f0!2f0!3f0!3m2!1i1024!2i768!4f13.1!3m3!1m2!1s0x3bda1117c59e10e3%3A0x4394bac482cff47e!2sAshok%20Jade%20%26%20Sons%20Rajureshwar%20Jewellers!5e1!3m2!1sen!2sin!4v1798706221010!5m2!1sen!2sin',
-  logoUrl: '/src/assets/images/shop_logo_a_1798704530287.jpg',
+  logoUrl: '/shop-logo.png',
   heroImageUrl: '/src/assets/images/hero_gold_jewellery_1798704530830.jpg',
 } as const;
 

@@ -17,7 +17,7 @@ export function ShopLogo({size = 'md', className = ''}: ShopLogoProps) {
 
   return (
     <div
-      className={`${SIZE_CLASSES[size]} relative shrink-0 overflow-hidden rounded-full bg-[#2A0C46] ring-1 ring-[#D8B44A]/70 ${className}`}
+      className={`${SIZE_CLASSES[size]} relative shrink-0 overflow-hidden rounded-full bg-white ring-1 ring-[#D8B44A]/80 ${className}`}
     >
       {!imgFailed ? (
         <img
@@ -25,7 +25,7 @@ export function ShopLogo({size = 'md', className = ''}: ShopLogoProps) {
           alt={SHOP_INFO.nameEn}
           referrerPolicy="no-referrer"
           onError={() => setImgFailed(true)}
-          className="h-full w-full object-cover scale-110"
+          className="h-full w-full object-contain"
         />
       ) : (
         <div className="flex h-full w-full items-center justify-center bg-[#2A0C46] font-display text-2xl font-bold text-[#E6CB78]">

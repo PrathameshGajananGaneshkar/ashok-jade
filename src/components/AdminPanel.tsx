@@ -7,6 +7,7 @@ import {
   Phone,
   Save,
   Shield,
+  Trash2,
 } from 'lucide-react';
 import {
   onAuthStateChanged,
@@ -17,6 +18,7 @@ import {
 import {
   Timestamp,
   collection,
+  deleteDoc,
   doc,
   getDoc,
   limit,
@@ -84,6 +86,8 @@ export function AdminPanel({onBack, onRatesUpdated}: AdminPanelProps) {
   const [statusFilter, setStatusFilter] = useState<'All' | BookingStatus>('All');
   const [loadingBookings, setLoadingBookings] = useState(false);
   const [updatingBookingId, setUpdatingBookingId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingBookingId, setDeletingBookingId] = useState<string | null>(null);
 
   const isAdmin = Boolean(
     user && user.emailVerified && user.email?.toLowerCase() === ADMIN_EMAIL,
@@ -289,6 +293,25 @@ export function AdminPanel({onBack, onRatesUpdated}: AdminPanelProps) {
       }
     } finally {
       setUpdatingBookingId(null);
+    }
+  };
+
+  const handleDeleteBooking = async (id: string) => {
+    if (!isAdmin) return;
+    setDeletingBookingId(id);
+    setPanelError(null);
+    const path = `bookings/${id}`;
+    try {
+      await deleteDoc(doc(db, 'bookings', id));
+      setConfirmDeleteId(null);
+    } catch (err) {
+      try {
+        handleFirestoreError(err, OperationType.DELETE, path);
+      } catch {
+        setPanelError('Could not delete booking order.');
+      }
+    } finally {
+      setDeletingBookingId(null);
     }
   };
 
@@ -684,6 +707,36 @@ export function AdminPanel({onBack, onRatesUpdated}: AdminPanelProps) {
                                 <MessageCircle className="h-3.5 w-3.5" />
                                 WhatsApp Customer
                               </a>
+
+                              {confirmDeleteId === booking.id ? (
+                                <div className="flex items-center gap-1.5 rounded-lg border border-[#B91C1C]/30 bg-[#FEF2F2] px-2 py-1">
+                                  <button
+                                    type="button"
+                                    disabled={deletingBookingId === booking.id}
+                                    onClick={() => void handleDeleteBooking(booking.id)}
+                                    className="min-h-[32px] rounded-md bg-[#B91C1C] px-2.5 text-xs font-semibold text-white hover:bg-[#991B1B] disabled:opacity-60 transition whitespace-nowrap"
+                                  >
+                                    {deletingBookingId === booking.id ? 'Deleting...' : 'Confirm Delete'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={deletingBookingId === booking.id}
+                                    onClick={() => setConfirmDeleteId(null)}
+                                    className="min-h-[32px] rounded-md px-2 text-xs font-semibold text-[#4A3A5B] hover:bg-white transition whitespace-nowrap"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(booking.id)}
+                                  className="flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#B91C1C]/30 bg-white px-3 text-xs font-semibold text-[#991B1B] hover:bg-[#FEF2F2] transition"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                  Delete
+                                </button>
+                              )}
                             </div>
 
                             <div className="flex items-center gap-1 rounded-xl bg-[#F2EBD9] p-1">

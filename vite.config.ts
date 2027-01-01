@@ -13,7 +13,7 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [
-          'icon.svg',
+          'shop-logo.png',
           'favicon.png',
           'apple-touch-icon.png',
           'pwa-192x192.png',
@@ -23,7 +23,7 @@ export default defineConfig(() => {
         manifest: {
           id: '/',
           name: 'Ashok Jade & Sons Rajureshwar Jewellers',
-          short_name: 'Rajureshwar',
+          short_name: 'Ashok Jade',
           description:
             'Live 24K Gold, 22K Gold & Silver rates, calculator, and instant gold booking in Chikhli, Maharashtra.',
           theme_color: '#2A0C46',
