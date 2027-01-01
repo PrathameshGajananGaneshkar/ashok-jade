@@ -21,6 +21,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
@@ -30,7 +31,6 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import {
-  ADMIN_EMAIL,
   auth,
   db,
   googleProvider,
@@ -89,9 +89,8 @@ export function AdminPanel({onBack, onRatesUpdated}: AdminPanelProps) {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingBookingId, setDeletingBookingId] = useState<string | null>(null);
 
-  const isAdmin = Boolean(
-    user && user.emailVerified && user.email?.toLowerCase() === ADMIN_EMAIL,
-  );
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [checkingAdmin, setCheckingAdmin] = useState(false);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
@@ -100,6 +99,39 @@ export function AdminPanel({onBack, onRatesUpdated}: AdminPanelProps) {
     });
     return unsubscribe;
   }, []);
+
+  // Verify admin role server-side against Firestore rules so the owner email is never exposed in client code
+  useEffect(() => {
+    if (!authReady) return;
+    if (!user) {
+      setIsAdmin(false);
+      setCheckingAdmin(false);
+      return;
+    }
+
+    let active = true;
+    setCheckingAdmin(true);
+    setAuthError(null);
+    (async () => {
+      try {
+        await getDocs(query(collection(db, 'bookings'), limit(1)));
+        if (!active) return;
+        setIsAdmin(true);
+      } catch {
+        if (!active) return;
+        setIsAdmin(false);
+        setAuthError(
+          'Access denied. Please sign in with the authorized shop owner Google account.',
+        );
+      } finally {
+        if (active) setCheckingAdmin(false);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [authReady, user]);
 
   // Load current rates once signed in as admin
   useEffect(() => {
@@ -195,16 +227,11 @@ export function AdminPanel({onBack, onRatesUpdated}: AdminPanelProps) {
     setAuthError(null);
     setAuthBusy(true);
     try {
-      const cred = await signInWithPopup(auth, googleProvider);
-      if (cred.user.email?.toLowerCase() !== ADMIN_EMAIL) {
-        setAuthError(
-          `Access denied for ${cred.user.email}. Please sign in with the shop owner Google account (${ADMIN_EMAIL}).`,
-        );
-      }
+      await signInWithPopup(auth, googleProvider);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Sign-in cancelled.';
       if (!msg.includes('popup-closed-by-user')) {
-        setAuthError(msg);
+        setAuthError('Google sign-in could not be completed. Please try again.');
       }
     } finally {
       setAuthBusy(false);
@@ -364,7 +391,7 @@ export function AdminPanel({onBack, onRatesUpdated}: AdminPanelProps) {
       </header>
 
       <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6 lg:px-8">
-        {!authReady ? (
+        {!authReady || checkingAdmin ? (
           <div className="py-16 text-center text-sm text-[#6B587E]">Checking owner access...</div>
         ) : !isAdmin ? (
           <div className="mx-auto max-w-md rounded-3xl border border-[#E5D9BE] bg-[#FCF9F2] p-6 shadow-sm sm:p-8 space-y-5">
@@ -377,7 +404,7 @@ export function AdminPanel({onBack, onRatesUpdated}: AdminPanelProps) {
                   Owner Sign In
                 </h2>
                 <p className="text-xs text-[#6B587E]">
-                  Sign in with your Google account ({ADMIN_EMAIL}) to manage live rates and bookings.
+                  Sign in with the authorized shop owner Google account to manage live rates and bookings.
                 </p>
               </div>
             </div>
@@ -385,12 +412,6 @@ export function AdminPanel({onBack, onRatesUpdated}: AdminPanelProps) {
             {authError && (
               <div className="rounded-xl border border-[#B91C1C]/30 bg-[#FEF2F2] px-4 py-3 text-sm font-medium text-[#991B1B]">
                 {authError}
-              </div>
-            )}
-
-            {user && !isAdmin && (
-              <div className="rounded-xl border border-[#B45309]/30 bg-[#FEF3C7] px-4 py-3 text-sm text-[#78350F]">
-                Signed in as <strong>{user.email}</strong>, which is not the authorized shop owner account.
               </div>
             )}
 
